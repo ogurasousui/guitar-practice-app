@@ -1,6 +1,16 @@
 import { expect, test } from "@playwright/test";
 
 test("runs a guided practice session and persists its controls", async ({ page }) => {
+  const drumSampleResponses: number[] = [];
+  page.on("response", (response) => {
+    if (
+      response.url().includes("/audio/drums/") &&
+      response.url().endsWith(".wav")
+    ) {
+      drumSampleResponses.push(response.status());
+    }
+  });
+
   await page.goto("./");
 
   await expect(
@@ -32,6 +42,8 @@ test("runs a guided practice session and persists its controls", async ({ page }
 
   await page.getByRole("button", { name: "Play" }).click();
   await expect(page.locator(".loop-status")).toContainText("Count in");
+  expect(drumSampleResponses).toHaveLength(7);
+  expect(drumSampleResponses.every((status) => status === 200)).toBe(true);
   await expect(page.locator(".loop-status")).toContainText("Playing", {
     timeout: 5_000,
   });
@@ -94,6 +106,34 @@ test("fits the mobile viewport without horizontal overflow", async ({ page }) =>
   );
   expect(practiceTop).toBeLessThan(160);
   await expect(page.getByRole("region", { name: "Phrase library" })).toHaveCount(0);
+});
+
+test("cancels backing startup when preview begins during sample loading", async ({
+  page,
+}) => {
+  let drumSampleResponseCount = 0;
+  page.on("response", (response) => {
+    if (
+      response.url().includes("/audio/drums/") &&
+      response.url().endsWith(".wav")
+    ) {
+      drumSampleResponseCount += 1;
+    }
+  });
+  await page.route("**/audio/drums/*.wav", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 750));
+    await route.continue();
+  });
+
+  await page.goto("./");
+  await page.getByRole("button", { name: "Play" }).click();
+  await page.getByRole("button", { name: "Hear phrase" }).click();
+
+  await expect(page.getByRole("button", { name: "Stop preview" })).toBeVisible();
+  await expect.poll(() => drumSampleResponseCount).toBe(7);
+  await page.waitForLoadState("networkidle");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.locator(".loop-status")).toContainText("Ready");
 });
 
 test("fits the tablet breakpoint without horizontal overflow", async ({ page }) => {

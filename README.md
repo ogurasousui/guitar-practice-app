@@ -8,7 +8,7 @@ https://ogurasousui.github.io/guitar-practice-app/
 
 ## 現在できること
 
-- ドラムとベースの簡易バッキング再生
+- 強弱と2小節バリエーションを持つドラム／ベースのバッキング再生
 - 再生と停止
 - BPM変更
 - 1から2小節のタブ譜表示
@@ -64,3 +64,7 @@ npm run test:e2e
 ## GitHub Pages
 
 `main` にマージされると、GitHub Actionsでビルドされ、GitHub Pagesへデプロイされます。
+
+## Audio credits
+
+ドラム音源には、enoeによるPearl Master Studio Pack 1を使用しています。Creative Commons Attribution 3.0ライセンスで配布されています。詳細は [public/audio/drums/LICENSE.md](./public/audio/drums/LICENSE.md) を参照してください。

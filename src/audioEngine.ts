@@ -5,6 +5,12 @@ import {
   normalizeLoopSteps,
   STEPS_PER_BAR,
 } from "./practiceTiming";
+import {
+  loadDrumSamples,
+  type DrumSampleBuffers,
+  type DrumSampleId,
+} from "./drumSamples";
+import { getDrumHits, getGrooveStep, type DrumHit } from "./groove";
 
 type StepListener = (step: number) => void;
 
@@ -82,6 +88,7 @@ export class BackingTrackEngine {
   private stepTimeoutIds: number[] = [];
   private nextStepTime = 0;
   private step = 0;
+  private loopIteration = 0;
   private loopSteps: number;
   private bpm: number;
   private key: MusicalKey;
@@ -94,6 +101,8 @@ export class BackingTrackEngine {
   private readonly tempoRamp: BackingTrackOptions["tempoRamp"];
   private readonly onBpmChange: ((bpm: number) => void) | undefined;
   private readonly onStep: StepListener;
+  private drumSamples: DrumSampleBuffers = {};
+  private openHatSources: AudioBufferSourceNode[] = [];
 
   constructor(
     bpm: number,
@@ -126,24 +135,65 @@ export class BackingTrackEngine {
       throw new Error("This browser does not support Web Audio API.");
     }
 
-    this.audioContext = new AudioContextConstructor();
-    this.master = this.audioContext.createGain();
-    this.drums = this.audioContext.createGain();
-    this.bass = this.audioContext.createGain();
-    this.applyLevels();
-    this.drums.connect(this.master);
-    this.bass.connect(this.master);
-    this.master.connect(this.audioContext.destination);
+    const audioContext = new AudioContextConstructor();
+    this.audioContext = audioContext;
+    this.master = audioContext.createGain();
+    this.drums = audioContext.createGain();
+    this.bass = audioContext.createGain();
+    const drumEq = audioContext.createBiquadFilter();
+    const drumCompressor = audioContext.createDynamicsCompressor();
+    const drumRoom = audioContext.createConvolver();
+    const drumRoomLevel = audioContext.createGain();
+    const bassDrive = audioContext.createWaveShaper();
+    const bassEq = audioContext.createBiquadFilter();
+    const bassCompressor = audioContext.createDynamicsCompressor();
+    const limiter = audioContext.createDynamicsCompressor();
 
-    if (this.audioContext.state === "suspended") {
-      await this.audioContext.resume();
+    drumEq.type = "lowshelf";
+    drumEq.frequency.value = 110;
+    drumEq.gain.value = 2.5;
+    setCompressor(drumCompressor, -20, 16, 4, 0.004, 0.16);
+    drumRoom.buffer = createRoomImpulse(audioContext, 0.38, 2.4);
+    drumRoomLevel.gain.value = 0.1;
+
+    bassDrive.curve = createSoftClipCurve(1.8);
+    bassDrive.oversample = "2x";
+    bassEq.type = "peaking";
+    bassEq.frequency.value = 180;
+    bassEq.Q.value = 0.8;
+    bassEq.gain.value = 2.2;
+    setCompressor(bassCompressor, -22, 12, 3.5, 0.008, 0.18);
+    setCompressor(limiter, -8, 4, 12, 0.002, 0.12);
+
+    this.applyLevels();
+    this.drums.connect(drumEq).connect(drumCompressor).connect(this.master);
+    this.drums.connect(drumRoom).connect(drumRoomLevel).connect(this.master);
+    this.bass
+      .connect(bassDrive)
+      .connect(bassEq)
+      .connect(bassCompressor)
+      .connect(this.master);
+    this.master.connect(limiter).connect(audioContext.destination);
+
+    if (audioContext.state === "suspended") {
+      await audioContext.resume();
     }
 
+    const drumSamples = await loadDrumSamples(audioContext);
+
+    if (this.audioContext !== audioContext || audioContext.state === "closed") {
+      return false;
+    }
+
+    this.drumSamples = drumSamples;
+
     this.step = getInitialPlaybackStep(this.countIn);
+    this.loopIteration = 0;
     this.nextStepTime = this.audioContext.currentTime + 0.05;
     this.onStep(this.step);
     this.scheduler();
     this.timerId = window.setInterval(() => this.scheduler(), LOOKAHEAD_MS);
+    return true;
   }
 
   stop() {
@@ -154,6 +204,7 @@ export class BackingTrackEngine {
 
     this.stepTimeoutIds.forEach((timeoutId) => window.clearTimeout(timeoutId));
     this.stepTimeoutIds = [];
+    this.openHatSources = [];
     this.onStep(0);
 
     const context = this.audioContext;
@@ -225,6 +276,10 @@ export class BackingTrackEngine {
       const advance = advancePlaybackStep(this.step, this.loopSteps);
       this.step = advance.step;
 
+      if (advance.completedLoop) {
+        this.loopIteration += 1;
+      }
+
       if (advance.completedLoop && this.tempoRamp.enabled) {
         const nextBpm = getRampedBpm(
           this.bpm,
@@ -248,28 +303,19 @@ export class BackingTrackEngine {
       return;
     }
 
-    const drumPattern = this.getDrumPattern();
-    const patternStep = step % STEPS_PER_BAR;
+    const grooveStep = getGrooveStep(step, this.loopSteps, this.loopIteration);
 
     if (this.loopAccent && step === 0) {
       this.scheduleCrash(time);
     }
 
-    if (drumPattern.hats.includes(patternStep)) {
-      this.scheduleHiHat(time, patternStep % 4 === 0 ? 0.2 : 0.13);
-    }
+    getDrumHits(this.rhythmPattern, grooveStep).forEach((hit) =>
+      this.scheduleDrumHit(hit, time, grooveStep),
+    );
 
-    if (drumPattern.kicks.includes(patternStep)) {
-      this.scheduleKick(time);
-    }
-
-    if (drumPattern.snares.includes(patternStep)) {
-      this.scheduleSnare(time);
-    }
-
-    const bassIndex = drumPattern.bass.indexOf(patternStep);
+    const bassIndex = this.getBassSteps().indexOf(grooveStep % STEPS_PER_BAR);
     if (bassIndex >= 0) {
-      this.scheduleBass(step, time, bassIndex);
+      this.scheduleBass(grooveStep, time, bassIndex);
     }
   }
 
@@ -292,34 +338,99 @@ export class BackingTrackEngine {
     return 60 / this.bpm / 4;
   }
 
-  private getDrumPattern() {
+  private getBassSteps() {
     switch (this.rhythmPattern) {
       case "half-time":
-        return {
-          hats: [0, 2, 4, 6, 8, 10, 12, 14],
-          kicks: [0, 6],
-          snares: [8],
-          bass: [0, 6, 8, 12],
-        };
+        return [0, 6, 8, 12];
       case "funk-eighths":
-        return {
-          hats: [0, 2, 3, 4, 6, 8, 10, 11, 12, 14],
-          kicks: [0, 3, 10],
-          snares: [4, 12],
-          bass: [0, 3, 6, 10, 14],
-        };
+        return [0, 3, 6, 10, 14];
       case "straight-rock":
       default:
-        return {
-          hats: [0, 2, 4, 6, 8, 10, 12, 14],
-          kicks: [0, 8],
-          snares: [4, 12],
-          bass: [0, 4, 8, 12],
-        };
+        return [0, 4, 8, 12];
     }
   }
 
-  private scheduleKick(time: number) {
+  private scheduleDrumHit(hit: DrumHit, time: number, grooveStep: number) {
+    const hitTime = time + (hit.offsetMs ?? 0) / 1000;
+
+    switch (hit.instrument) {
+      case "kick":
+        if (!this.scheduleSample("kick", hitTime, hit.velocity, grooveStep)) {
+          this.scheduleKick(hitTime, hit.velocity);
+        }
+        break;
+      case "snare": {
+        const snareId = (["snare1", "snare2", "snare3"] as const)[
+          (grooveStep + this.loopIteration) % 3
+        ];
+        if (!this.scheduleSample(snareId, hitTime, hit.velocity, grooveStep)) {
+          this.scheduleSnare(hitTime, hit.velocity);
+        }
+        break;
+      }
+      case "hihat-open":
+        if (!this.scheduleSample("hihatOpen", hitTime, hit.velocity, grooveStep)) {
+          this.scheduleHiHat(hitTime, hit.velocity * 0.25, true);
+        }
+        break;
+      case "hihat-closed":
+        this.chokeOpenHat(hitTime);
+        if (!this.scheduleSample("hihatClosed", hitTime, hit.velocity, grooveStep)) {
+          this.scheduleHiHat(hitTime, hit.velocity * 0.22, false);
+        }
+        break;
+    }
+  }
+
+  private scheduleSample(
+    sampleId: DrumSampleId,
+    time: number,
+    velocity: number,
+    variationSeed: number,
+  ) {
+    const buffer = this.drumSamples[sampleId];
+
+    if (!buffer || !this.audioContext || !this.drums) {
+      return false;
+    }
+
+    const source = this.audioContext.createBufferSource();
+    const gain = this.audioContext.createGain();
+    const calibration = sampleId.startsWith("hihat") ? 0.72 : 0.9;
+
+    source.buffer = buffer;
+    source.playbackRate.setValueAtTime(
+      1 + ((variationSeed % 5) - 2) * 0.006,
+      time,
+    );
+    gain.gain.setValueAtTime(Math.max(0.02, velocity * calibration), time);
+    source.connect(gain).connect(this.drums);
+    source.start(time);
+
+    if (sampleId === "hihatOpen") {
+      this.openHatSources.push(source);
+      source.addEventListener("ended", () => {
+        this.openHatSources = this.openHatSources.filter(
+          (openHatSource) => openHatSource !== source,
+        );
+      });
+    }
+
+    return true;
+  }
+
+  private chokeOpenHat(time: number) {
+    this.openHatSources.forEach((source) => {
+      try {
+        source.stop(time);
+      } catch {
+        // A source that already ended does not need to be stopped again.
+      }
+    });
+    this.openHatSources = [];
+  }
+
+  private scheduleKick(time: number, velocity = 1) {
     if (!this.audioContext || !this.drums) {
       return;
     }
@@ -331,7 +442,7 @@ export class BackingTrackEngine {
     oscillator.frequency.setValueAtTime(120, time);
     oscillator.frequency.exponentialRampToValueAtTime(45, time + 0.12);
 
-    gain.gain.setValueAtTime(0.9, time);
+    gain.gain.setValueAtTime(0.9 * velocity, time);
     gain.gain.exponentialRampToValueAtTime(0.001, time + 0.16);
 
     oscillator.connect(gain).connect(this.drums);
@@ -339,7 +450,7 @@ export class BackingTrackEngine {
     oscillator.stop(time + 0.18);
   }
 
-  private scheduleSnare(time: number) {
+  private scheduleSnare(time: number, velocity = 1) {
     if (!this.audioContext || !this.drums) {
       return;
     }
@@ -351,7 +462,7 @@ export class BackingTrackEngine {
     filter.type = "highpass";
     filter.frequency.setValueAtTime(900, time);
 
-    gain.gain.setValueAtTime(0.38, time);
+    gain.gain.setValueAtTime(0.38 * velocity, time);
     gain.gain.exponentialRampToValueAtTime(0.001, time + 0.12);
 
     noise.connect(filter).connect(gain).connect(this.drums);
@@ -359,7 +470,7 @@ export class BackingTrackEngine {
     noise.stop(time + 0.13);
   }
 
-  private scheduleHiHat(time: number, level: number) {
+  private scheduleHiHat(time: number, level: number, open: boolean) {
     if (!this.audioContext || !this.drums) {
       return;
     }
@@ -372,11 +483,12 @@ export class BackingTrackEngine {
     filter.frequency.setValueAtTime(6000, time);
 
     gain.gain.setValueAtTime(level, time);
-    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.045);
+    const duration = open ? 0.16 : 0.045;
+    gain.gain.exponentialRampToValueAtTime(0.001, time + duration);
 
     noise.connect(filter).connect(gain).connect(this.drums);
     noise.start(time);
-    noise.stop(time + 0.05);
+    noise.stop(time + duration + 0.01);
   }
 
   private scheduleCountInClick(time: number, accented: boolean) {
@@ -399,6 +511,10 @@ export class BackingTrackEngine {
 
   private scheduleCrash(time: number) {
     if (!this.audioContext || !this.drums) {
+      return;
+    }
+
+    if (this.scheduleSample("crash", time, 0.86, this.loopIteration)) {
       return;
     }
 
@@ -471,4 +587,55 @@ export class BackingTrackEngine {
     source.buffer = buffer;
     return source;
   }
+}
+
+function setCompressor(
+  compressor: DynamicsCompressorNode,
+  threshold: number,
+  knee: number,
+  ratio: number,
+  attack: number,
+  release: number,
+) {
+  compressor.threshold.value = threshold;
+  compressor.knee.value = knee;
+  compressor.ratio.value = ratio;
+  compressor.attack.value = attack;
+  compressor.release.value = release;
+}
+
+function createRoomImpulse(
+  audioContext: BaseAudioContext,
+  duration: number,
+  decay: number,
+) {
+  const frameCount = Math.round(audioContext.sampleRate * duration);
+  const impulse = audioContext.createBuffer(
+    2,
+    frameCount,
+    audioContext.sampleRate,
+  );
+
+  for (let channel = 0; channel < impulse.numberOfChannels; channel += 1) {
+    const output = impulse.getChannelData(channel);
+
+    for (let frame = 0; frame < frameCount; frame += 1) {
+      const envelope = (1 - frame / frameCount) ** decay;
+      output[frame] = (Math.random() * 2 - 1) * envelope;
+    }
+  }
+
+  return impulse;
+}
+
+function createSoftClipCurve(amount: number) {
+  const sampleCount = 512;
+  const curve = new Float32Array(sampleCount);
+
+  for (let index = 0; index < sampleCount; index += 1) {
+    const x = (index * 2) / sampleCount - 1;
+    curve[index] = ((1 + amount) * x) / (1 + amount * Math.abs(x));
+  }
+
+  return curve;
 }
