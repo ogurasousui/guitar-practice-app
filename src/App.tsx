@@ -307,9 +307,18 @@ function App() {
     engineRef.current = engine;
 
     try {
-      await engine.start();
+      const started = await engine.start();
+
+      if (!started || engineRef.current !== engine) {
+        return;
+      }
+
       setIsPlaying(true);
     } catch (error) {
+      if (engineRef.current !== engine) {
+        return;
+      }
+
       engine.stop();
       engineRef.current = null;
       setIsPlaying(false);

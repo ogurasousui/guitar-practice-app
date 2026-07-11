@@ -135,24 +135,25 @@ export class BackingTrackEngine {
       throw new Error("This browser does not support Web Audio API.");
     }
 
-    this.audioContext = new AudioContextConstructor();
-    this.master = this.audioContext.createGain();
-    this.drums = this.audioContext.createGain();
-    this.bass = this.audioContext.createGain();
-    const drumEq = this.audioContext.createBiquadFilter();
-    const drumCompressor = this.audioContext.createDynamicsCompressor();
-    const drumRoom = this.audioContext.createConvolver();
-    const drumRoomLevel = this.audioContext.createGain();
-    const bassDrive = this.audioContext.createWaveShaper();
-    const bassEq = this.audioContext.createBiquadFilter();
-    const bassCompressor = this.audioContext.createDynamicsCompressor();
-    const limiter = this.audioContext.createDynamicsCompressor();
+    const audioContext = new AudioContextConstructor();
+    this.audioContext = audioContext;
+    this.master = audioContext.createGain();
+    this.drums = audioContext.createGain();
+    this.bass = audioContext.createGain();
+    const drumEq = audioContext.createBiquadFilter();
+    const drumCompressor = audioContext.createDynamicsCompressor();
+    const drumRoom = audioContext.createConvolver();
+    const drumRoomLevel = audioContext.createGain();
+    const bassDrive = audioContext.createWaveShaper();
+    const bassEq = audioContext.createBiquadFilter();
+    const bassCompressor = audioContext.createDynamicsCompressor();
+    const limiter = audioContext.createDynamicsCompressor();
 
     drumEq.type = "lowshelf";
     drumEq.frequency.value = 110;
     drumEq.gain.value = 2.5;
     setCompressor(drumCompressor, -20, 16, 4, 0.004, 0.16);
-    drumRoom.buffer = createRoomImpulse(this.audioContext, 0.38, 2.4);
+    drumRoom.buffer = createRoomImpulse(audioContext, 0.38, 2.4);
     drumRoomLevel.gain.value = 0.1;
 
     bassDrive.curve = createSoftClipCurve(1.8);
@@ -172,13 +173,19 @@ export class BackingTrackEngine {
       .connect(bassEq)
       .connect(bassCompressor)
       .connect(this.master);
-    this.master.connect(limiter).connect(this.audioContext.destination);
+    this.master.connect(limiter).connect(audioContext.destination);
 
-    if (this.audioContext.state === "suspended") {
-      await this.audioContext.resume();
+    if (audioContext.state === "suspended") {
+      await audioContext.resume();
     }
 
-    this.drumSamples = await loadDrumSamples(this.audioContext);
+    const drumSamples = await loadDrumSamples(audioContext);
+
+    if (this.audioContext !== audioContext || audioContext.state === "closed") {
+      return false;
+    }
+
+    this.drumSamples = drumSamples;
 
     this.step = getInitialPlaybackStep(this.countIn);
     this.loopIteration = 0;
@@ -186,6 +193,7 @@ export class BackingTrackEngine {
     this.onStep(this.step);
     this.scheduler();
     this.timerId = window.setInterval(() => this.scheduler(), LOOKAHEAD_MS);
+    return true;
   }
 
   stop() {
