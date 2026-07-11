@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { getCountInBeat, STEPS_PER_BAR } from "./practiceTiming";
 
 export type TabDuration = "quarter" | "eighth" | "sixteenth";
 export type TabTechnique = {
@@ -25,10 +26,10 @@ type TabNotationProps = {
   isPlaying?: boolean;
 };
 
-type VexFlowModule = typeof import("vexflow");
+type VexFlowModule = typeof import("vexflow/core");
 type VexFlowTickable =
-  | InstanceType<typeof import("vexflow").TabNote>
-  | InstanceType<typeof import("vexflow").GhostNote>;
+  | InstanceType<typeof import("vexflow/core").TabNote>
+  | InstanceType<typeof import("vexflow/core").GhostNote>;
 
 const MIN_RENDER_WIDTH = 300;
 const DEFAULT_RENDER_WIDTH = 560;
@@ -48,7 +49,7 @@ const TAB_DURATION_TO_VEXFLOW: Record<TabDuration, string> = {
 let vexFlowModulePromise: Promise<VexFlowModule> | null = null;
 
 function loadVexFlow() {
-  vexFlowModulePromise ??= import("vexflow");
+  vexFlowModulePromise ??= import("vexflow/core");
   return vexFlowModulePromise;
 }
 
@@ -78,34 +79,36 @@ function buildTabNotes(
   vexFlow: VexFlowModule,
   events: TabEvent[],
   totalSteps: number,
+  stepOffset = 0,
 ) {
   const sortedEvents = [...events].sort((a, b) => a.step - b.step);
   const tabNotes: VexFlowTickable[] = [];
   let cursor = 0;
 
   for (const event of sortedEvents) {
-    const gapSteps = Math.max(event.step - cursor, 0);
+    const localStep = event.step - stepOffset;
+    const gapSteps = Math.max(localStep - cursor, 0);
 
     for (const duration of getGapDurations(gapSteps)) {
       tabNotes.push(new vexFlow.GhostNote(duration));
     }
 
-    tabNotes.push(
-      new vexFlow.TabNote(
-        {
-          positions: event.notes.map((note, noteIndex) => ({
-            str: note.string,
-            fret: formatFretLabel(note.fret, event.technique, noteIndex),
-          })),
-          duration: TAB_DURATION_TO_VEXFLOW[event.duration],
-        },
-        true,
-      ),
+    const tabNote = new vexFlow.TabNote(
+      {
+        positions: event.notes.map((note, noteIndex) => ({
+          str: note.string,
+          fret: formatFretLabel(note.fret, event.technique, noteIndex),
+        })),
+        duration: TAB_DURATION_TO_VEXFLOW[event.duration],
+      },
+      false,
     );
+    tabNote.setAttribute("data-step", String(event.step));
+    tabNotes.push(tabNote);
 
     cursor = Math.max(
       cursor,
-      event.step + TAB_DURATION_TO_STEPS[event.duration],
+      localStep + TAB_DURATION_TO_STEPS[event.duration],
     );
   }
 
@@ -149,7 +152,15 @@ function TabNotation({
   const [status, setStatus] = useState<"loading" | "ready" | "error">(
     "loading",
   );
-  const height = compact ? 132 : 158;
+  const barCount = Math.max(1, Math.ceil(totalSteps / STEPS_PER_BAR));
+  const height = (compact ? 120 : 142) * barCount + 12;
+  const activeEventStep =
+    isPlaying && currentStep >= 0
+      ? events.find((event) => {
+          const duration = TAB_DURATION_TO_STEPS[event.duration];
+          return currentStep >= event.step && currentStep < event.step + duration;
+        })?.step
+      : undefined;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -197,23 +208,62 @@ function TabNotation({
     };
   }, [compact, events, height, totalSteps]);
 
+  useEffect(() => {
+    const container = containerRef.current;
+
+    if (!container) {
+      return;
+    }
+
+    container
+      .querySelectorAll(".tab-event-note-active")
+      .forEach((element) => element.classList.remove("tab-event-note-active"));
+
+    if (activeEventStep !== undefined) {
+      container
+        .querySelectorAll(`.tab-event-step-${activeEventStep}`)
+        .forEach((element) => element.classList.add("tab-event-note-active"));
+    }
+  }, [activeEventStep, status]);
+
+  const isCountingIn = isPlaying && currentStep < 0;
+  const normalizedStep =
+    ((currentStep % STEPS_PER_BAR) + STEPS_PER_BAR) % STEPS_PER_BAR;
+  const countInBeat = getCountInBeat(currentStep) ?? 1;
+
   return (
     <div className="tab-notation" role="img" aria-label={`${title} tab notation`}>
       <div className="step-guide" aria-hidden="true">
         {Array.from({ length: 16 }, (_, step) => (
           <span
             className={`step-guide-cell ${step % 4 === 0 ? "step-guide-cell-beat" : ""} ${
-              isPlaying && currentStep % 16 === step ? "step-guide-cell-active" : ""
+              isPlaying && normalizedStep === step ? "step-guide-cell-active" : ""
             }`}
             key={step}
           />
         ))}
       </div>
       <div className="step-guide-label" aria-live="polite">
-        <span>{isPlaying ? `Bar ${Math.floor(currentStep / 16) + 1}` : "Loop guide"}</span>
-        <span>{isPlaying ? `Beat ${Math.floor((currentStep % 16) / 4) + 1}` : "1 · 2 · 3 · 4"}</span>
+        <span>
+          {isCountingIn
+            ? "Count in"
+            : isPlaying
+              ? `Bar ${Math.floor(currentStep / STEPS_PER_BAR) + 1}`
+              : "Loop guide"}
+        </span>
+        <span>
+          {isCountingIn
+            ? `Beat ${countInBeat}`
+            : isPlaying
+              ? `Beat ${Math.floor((currentStep % STEPS_PER_BAR) / 4) + 1}`
+              : "1 · 2 · 3 · 4"}
+        </span>
       </div>
-      <div className="tab-notation-canvas" ref={containerRef} />
+      <div
+        className="tab-notation-canvas"
+        data-rendered-bars={barCount}
+        ref={containerRef}
+      />
       {status === "loading" ? <span>Loading tab...</span> : null}
       {status === "error" ? <span>Tab could not render.</span> : null}
     </div>
@@ -238,22 +288,45 @@ function renderTabNotation(
   renderer.resize(width, height);
 
   const context = renderer.getContext();
-  const stave = new vexFlow.TabStave(horizontalPadding, 16, staveWidth);
-  const notes = buildTabNotes(vexFlow, events, totalSteps);
-  const beats = Math.max(totalSteps / 4, 1);
-  const voice = new vexFlow.Voice({
-    numBeats: beats,
-    beatValue: 4,
-  });
+  const barCount = Math.max(1, Math.ceil(totalSteps / STEPS_PER_BAR));
+  const barHeight = (height - 12) / barCount;
 
-  voice.setStrict(false);
-  stave.addTabGlyph();
-  stave.setContext(context).draw();
-  voice.addTickables(notes);
-  new vexFlow.Formatter()
-    .joinVoices([voice])
-    .format([voice], staveWidth - 52, { context, stave });
-  voice.draw(context, stave);
+  for (let bar = 0; bar < barCount; bar += 1) {
+    const stepOffset = bar * STEPS_PER_BAR;
+    const barEvents = events.filter(
+      (event) =>
+        event.step >= stepOffset && event.step < stepOffset + STEPS_PER_BAR,
+    );
+    const stave = new vexFlow.TabStave(
+      horizontalPadding,
+      10 + bar * barHeight,
+      staveWidth,
+    );
+    const notes = buildTabNotes(
+      vexFlow,
+      barEvents,
+      STEPS_PER_BAR,
+      stepOffset,
+    );
+    const voice = new vexFlow.Voice({ numBeats: 4, beatValue: 4 });
+
+    voice.setStrict(false);
+    stave.setContext(context).draw();
+    voice.addTickables(notes);
+    new vexFlow.Formatter()
+      .joinVoices([voice])
+      .format([voice], staveWidth - 52, { context, stave });
+    voice.draw(context, stave);
+
+    notes.forEach((note) => {
+      const eventStep = note.getAttribute("data-step");
+      const svgElement = note.getSVGElement();
+
+      if (eventStep && svgElement) {
+        svgElement.classList.add("tab-event-note", `tab-event-step-${eventStep}`);
+      }
+    });
+  }
 }
 
 export default TabNotation;

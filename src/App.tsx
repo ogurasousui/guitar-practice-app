@@ -8,6 +8,7 @@ import {
 } from "./audioEngine";
 import { PhrasePreviewEngine } from "./phrasePreviewEngine";
 import { phrases, type Difficulty } from "./phrases";
+import { getCountInBeat, STEPS_PER_BAR } from "./practiceTiming";
 import TabNotation, { type TabEvent } from "./TabNotation";
 
 type DifficultyFilter = "all" | Difficulty;
@@ -16,6 +17,9 @@ type SortMode = "library" | "title" | "difficulty" | "bars";
 type ViewMode = "detail" | "compact";
 type PracticeSettings = {
   bpm: number;
+  countIn: boolean;
+  tempoRamp: boolean;
+  loopAccent: boolean;
   practiceKey: MusicalKey;
   scaleMode: ScaleMode;
   halfStepDown: boolean;
@@ -122,6 +126,9 @@ const FAVORITE_STORAGE_KEY = "guitar-practice-favorite-phrases";
 const PRACTICE_SETTINGS_STORAGE_KEY = "guitar-practice-settings";
 const DEFAULT_PRACTICE_SETTINGS: PracticeSettings = {
   bpm: 90,
+  countIn: true,
+  tempoRamp: false,
+  loopAccent: true,
   practiceKey: "A",
   scaleMode: "minor",
   halfStepDown: false,
@@ -155,6 +162,9 @@ function App() {
   const previewEngineRef = useRef<PhrasePreviewEngine | null>(null);
   const {
     bpm,
+    countIn,
+    tempoRamp,
+    loopAccent,
     practiceKey,
     scaleMode,
     halfStepDown,
@@ -280,6 +290,19 @@ function App() {
       rhythmPattern,
       levels,
       loopSteps: selectedPhrase.totalSteps,
+      countIn,
+      loopAccent,
+      tempoRamp: {
+        enabled: tempoRamp,
+        targetBpm: selectedPhrase.recommendedBpm,
+        increment: 2,
+      },
+      onBpmChange: (nextBpm) => {
+        setPracticeSettings((currentSettings) => ({
+          ...currentSettings,
+          bpm: nextBpm,
+        }));
+      },
     });
     engineRef.current = engine;
 
@@ -296,12 +319,16 @@ function App() {
     }
   }, [
     bpm,
+    countIn,
     halfStepDown,
     levels,
+    loopAccent,
     practiceKey,
     rhythmPattern,
     scaleMode,
     selectedPhrase.totalSteps,
+    selectedPhrase.recommendedBpm,
+    tempoRamp,
   ]);
 
   const handleStop = useCallback(() => {
@@ -385,8 +412,13 @@ function App() {
     });
   };
 
-  const currentBar = Math.floor(currentStep / 16) + 1;
-  const currentBeat = Math.floor((currentStep % 16) / 4) + 1;
+  const isCountingIn = isPlaying && currentStep < 0;
+  const countInBeat = getCountInBeat(currentStep) ?? 1;
+  const currentBar = Math.max(1, Math.floor(currentStep / STEPS_PER_BAR) + 1);
+  const currentBeat = Math.max(
+    1,
+    Math.floor((currentStep % STEPS_PER_BAR) / 4) + 1,
+  );
   const selectedPhraseBars = Math.max(selectedPhrase.bars, 1);
   const rhythmLabel =
     RHYTHM_PATTERNS.find((pattern) => pattern.id === rhythmPattern)?.label ??
@@ -394,7 +426,10 @@ function App() {
   const keyOffset = KEY_OFFSETS[practiceKey] + getScaleOffset(scaleMode);
   const keyLabel = `${practiceKey} ${scaleMode}`;
   const tuningLabel = halfStepDown ? "Half step down" : "Standard";
-  const selectedTransposedEvents = transposeTabEvents(selectedPhrase.tabEvents, keyOffset);
+  const selectedTransposedEvents = useMemo(
+    () => transposeTabEvents(selectedPhrase.tabEvents, keyOffset),
+    [keyOffset, selectedPhrase.tabEvents],
+  );
 
   const updatePracticeSettings = (settings: Partial<PracticeSettings>) => {
     setPracticeSettings((currentSettings) => ({
@@ -454,6 +489,7 @@ function App() {
               {selectedPhrase.difficulty}
             </span>
             <span>{selectedPhrase.bars} bar{selectedPhrase.bars > 1 ? "s" : ""}</span>
+            <span>{selectedPhrase.recommendedBpm} BPM target</span>
           </div>
         </div>
 
@@ -496,7 +532,7 @@ function App() {
           >
             {previewingPhraseId === selectedPhrase.id ? "Stop preview" : "Hear phrase"}
           </button>
-          <label className="bpm-control">
+          <div className="bpm-control">
             <span>BPM</span>
             <strong>{bpm}</strong>
             <input
@@ -509,11 +545,22 @@ function App() {
                 updatePracticeSettings({ bpm: Number(event.target.value) })
               }
             />
-          </label>
+            <button
+              className="recommended-bpm-button"
+              type="button"
+              onClick={() =>
+                updatePracticeSettings({ bpm: selectedPhrase.recommendedBpm })
+              }
+            >
+              Use target {selectedPhrase.recommendedBpm}
+            </button>
+          </div>
           <div className={isPlaying ? "loop-status loop-status-active" : "loop-status"}>
-            <span>{isPlaying ? "Playing" : "Ready"}</span>
+            <span>{isCountingIn ? "Count in" : isPlaying ? "Playing" : "Ready"}</span>
             <strong>
-              {isPlaying
+              {isCountingIn
+                ? `Beat ${countInBeat}/4`
+                : isPlaying
                 ? `Bar ${currentBar}/${selectedPhraseBars} · Beat ${currentBeat}/4`
                 : `${rhythmLabel} · ${bpm} BPM`}
             </strong>
@@ -572,6 +619,42 @@ function App() {
               </option>
             ))}
           </select>
+        </label>
+        <label className="toggle-control">
+          <span>Count in</span>
+          <input
+            aria-label="Count-in before playback"
+            checked={countIn}
+            type="checkbox"
+            onChange={(event) =>
+              updatePracticeSettings({ countIn: event.target.checked })
+            }
+          />
+          <strong>{countIn ? "1 bar" : "Off"}</strong>
+        </label>
+        <label className="toggle-control">
+          <span>Tempo ramp</span>
+          <input
+            aria-label="Increase tempo after each loop"
+            checked={tempoRamp}
+            type="checkbox"
+            onChange={(event) =>
+              updatePracticeSettings({ tempoRamp: event.target.checked })
+            }
+          />
+          <strong>{tempoRamp ? `+2 to ${selectedPhrase.recommendedBpm}` : "Off"}</strong>
+        </label>
+        <label className="toggle-control">
+          <span>Loop accent</span>
+          <input
+            aria-label="Accent the start of each loop"
+            checked={loopAccent}
+            type="checkbox"
+            onChange={(event) =>
+              updatePracticeSettings({ loopAccent: event.target.checked })
+            }
+          />
+          <strong>{loopAccent ? "On" : "Off"}</strong>
         </label>
         <label className="toggle-control">
           <span>Tuning</span>
@@ -764,6 +847,18 @@ function getStoredPracticeSettings(): PracticeSettings {
 
     return {
       bpm: normalizeNumber(parsedValue.bpm, 60, 160, DEFAULT_PRACTICE_SETTINGS.bpm),
+      countIn:
+        typeof parsedValue.countIn === "boolean"
+          ? parsedValue.countIn
+          : DEFAULT_PRACTICE_SETTINGS.countIn,
+      tempoRamp:
+        typeof parsedValue.tempoRamp === "boolean"
+          ? parsedValue.tempoRamp
+          : DEFAULT_PRACTICE_SETTINGS.tempoRamp,
+      loopAccent:
+        typeof parsedValue.loopAccent === "boolean"
+          ? parsedValue.loopAccent
+          : DEFAULT_PRACTICE_SETTINGS.loopAccent,
       practiceKey: isMusicalKey(parsedValue.practiceKey)
         ? parsedValue.practiceKey
         : DEFAULT_PRACTICE_SETTINGS.practiceKey,
