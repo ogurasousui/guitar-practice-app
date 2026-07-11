@@ -1,6 +1,16 @@
 import { expect, test } from "@playwright/test";
 
 test("runs a guided practice session and persists its controls", async ({ page }) => {
+  const drumSampleResponses: number[] = [];
+  page.on("response", (response) => {
+    if (
+      response.url().includes("/audio/drums/") &&
+      response.url().endsWith(".wav")
+    ) {
+      drumSampleResponses.push(response.status());
+    }
+  });
+
   await page.goto("./");
 
   await expect(
@@ -32,6 +42,8 @@ test("runs a guided practice session and persists its controls", async ({ page }
 
   await page.getByRole("button", { name: "Play" }).click();
   await expect(page.locator(".loop-status")).toContainText("Count in");
+  expect(drumSampleResponses).toHaveLength(7);
+  expect(drumSampleResponses.every((status) => status === 200)).toBe(true);
   await expect(page.locator(".loop-status")).toContainText("Playing", {
     timeout: 5_000,
   });
