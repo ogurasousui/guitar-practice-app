@@ -21,6 +21,8 @@ type TabNotationProps = {
   totalSteps: number;
   title: string;
   compact?: boolean;
+  currentStep?: number;
+  isPlaying?: boolean;
 };
 
 type VexFlowModule = typeof import("vexflow");
@@ -135,7 +137,14 @@ function formatFretLabel(
   }
 }
 
-function TabNotation({ events, totalSteps, title, compact }: TabNotationProps) {
+function TabNotation({
+  events,
+  totalSteps,
+  title,
+  compact,
+  currentStep = 0,
+  isPlaying = false,
+}: TabNotationProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">(
     "loading",
@@ -190,6 +199,20 @@ function TabNotation({ events, totalSteps, title, compact }: TabNotationProps) {
 
   return (
     <div className="tab-notation" role="img" aria-label={`${title} tab notation`}>
+      <div className="step-guide" aria-hidden="true">
+        {Array.from({ length: 16 }, (_, step) => (
+          <span
+            className={`step-guide-cell ${step % 4 === 0 ? "step-guide-cell-beat" : ""} ${
+              isPlaying && currentStep % 16 === step ? "step-guide-cell-active" : ""
+            }`}
+            key={step}
+          />
+        ))}
+      </div>
+      <div className="step-guide-label" aria-live="polite">
+        <span>{isPlaying ? `Bar ${Math.floor(currentStep / 16) + 1}` : "Loop guide"}</span>
+        <span>{isPlaying ? `Beat ${Math.floor((currentStep % 16) / 4) + 1}` : "1 · 2 · 3 · 4"}</span>
+      </div>
       <div className="tab-notation-canvas" ref={containerRef} />
       {status === "loading" ? <span>Loading tab...</span> : null}
       {status === "error" ? <span>Tab could not render.</span> : null}

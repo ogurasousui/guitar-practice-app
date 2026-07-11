@@ -150,6 +150,7 @@ function App() {
   const [previewingPhraseId, setPreviewingPhraseId] = useState<string | null>(null);
   const [currentStep, setCurrentStep] = useState(0);
   const [audioError, setAudioError] = useState<string | null>(null);
+  const [isLibraryOpen, setIsLibraryOpen] = useState(false);
   const engineRef = useRef<BackingTrackEngine | null>(null);
   const previewEngineRef = useRef<PhrasePreviewEngine | null>(null);
   const {
@@ -319,6 +320,10 @@ function App() {
       }
 
       setAudioError(null);
+      engineRef.current?.stop();
+      engineRef.current = null;
+      setIsPlaying(false);
+      setCurrentStep(0);
       previewEngineRef.current?.stop(false);
       previewEngineRef.current = null;
 
@@ -389,7 +394,7 @@ function App() {
   const keyOffset = KEY_OFFSETS[practiceKey] + getScaleOffset(scaleMode);
   const keyLabel = `${practiceKey} ${scaleMode}`;
   const tuningLabel = halfStepDown ? "Half step down" : "Standard";
-  const isCompactView = viewMode === "compact";
+  const selectedTransposedEvents = transposeTabEvents(selectedPhrase.tabEvents, keyOffset);
 
   const updatePracticeSettings = (settings: Partial<PracticeSettings>) => {
     setPracticeSettings((currentSettings) => ({
@@ -408,17 +413,59 @@ function App() {
     }));
   };
 
+  const selectPhrase = (phraseId: string) => {
+    handleStop();
+    previewEngineRef.current?.stop(false);
+    previewEngineRef.current = null;
+    setPreviewingPhraseId(null);
+    updatePracticeSettings({ selectedPhraseId: phraseId });
+    setIsLibraryOpen(false);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
   return (
     <main className="app-shell">
-      <section className="control-band" aria-label="Practice controls">
+      <header className="app-header">
         <div className="brand-block">
           <p className="eyebrow">
             {keyLabel} pentatonic / {tuningLabel}
           </p>
           <h1>Guitar Practice</h1>
         </div>
+        <button
+          className="library-toggle"
+          type="button"
+          aria-expanded={isLibraryOpen}
+          onClick={() => setIsLibraryOpen((current) => !current)}
+        >
+          {isLibraryOpen ? "Close library" : "Change phrase"}
+        </button>
+      </header>
 
-        <div className="transport-panel">
+      <section className="practice-stage" aria-label="Current practice phrase">
+        <div className="practice-stage-header">
+          <div>
+            <p className="section-kicker">Now practicing</p>
+            <h2>{selectedPhrase.title}</h2>
+            <p className="practice-memo">{selectedPhrase.memo}</p>
+          </div>
+          <div className="practice-badges">
+            <span className={`difficulty difficulty-${selectedPhrase.difficulty.toLowerCase()}`}>
+              {selectedPhrase.difficulty}
+            </span>
+            <span>{selectedPhrase.bars} bar{selectedPhrase.bars > 1 ? "s" : ""}</span>
+          </div>
+        </div>
+
+        <TabNotation
+          events={selectedTransposedEvents}
+          totalSteps={selectedPhrase.totalSteps}
+          title={selectedPhrase.title}
+          currentStep={currentStep}
+          isPlaying={isPlaying}
+        />
+
+        <div className="transport-panel" aria-label="Practice controls">
           <button
             className="transport-button"
             type="button"
@@ -435,6 +482,20 @@ function App() {
           >
             Stop
           </button>
+          <button
+            className="preview-button stage-preview-button"
+            type="button"
+            aria-pressed={previewingPhraseId === selectedPhrase.id}
+            onClick={() =>
+              void handlePreview(
+                selectedPhrase.id,
+                selectedTransposedEvents,
+                selectedPhrase.totalSteps,
+              )
+            }
+          >
+            {previewingPhraseId === selectedPhrase.id ? "Stop preview" : "Hear phrase"}
+          </button>
           <label className="bpm-control">
             <span>BPM</span>
             <strong>{bpm}</strong>
@@ -449,16 +510,35 @@ function App() {
               }
             />
           </label>
+          <div className={isPlaying ? "loop-status loop-status-active" : "loop-status"}>
+            <span>{isPlaying ? "Playing" : "Ready"}</span>
+            <strong>
+              {isPlaying
+                ? `Bar ${currentBar}/${selectedPhraseBars} · Beat ${currentBeat}/4`
+                : `${rhythmLabel} · ${bpm} BPM`}
+            </strong>
+          </div>
+        </div>
+
+        <div className="practice-secondary-actions">
+          <label className="favorite-control">
+            <input
+              type="checkbox"
+              checked={favoritePhraseIdSet.has(selectedPhrase.id)}
+              onChange={() => toggleFavoritePhrase(selectedPhrase.id)}
+            />
+            <span>Favorite</span>
+          </label>
+          <span>{keyLabel}</span>
+          <span>{tuningLabel}</span>
         </div>
       </section>
 
-      {audioError ? (
-        <p className="audio-error" role="alert">
-          {audioError}
-        </p>
-      ) : null}
+      {audioError ? <p className="audio-error" role="alert">{audioError}</p> : null}
 
-      <section className="settings-panel" aria-label="Practice settings">
+      <details className="settings-disclosure">
+        <summary>Sound and tuning settings</summary>
+        <section className="settings-panel" aria-label="Practice settings">
         <label className="select-control">
           <span>Key</span>
           <select
@@ -540,32 +620,19 @@ function App() {
             </label>
           ),
         )}
-      </section>
+        </section>
+      </details>
 
-      <section className="meter-band" aria-label="Current backing">
-        <div className={isPlaying ? "meter-active" : undefined}>
-          <span className="meter-label">Backing</span>
-          <strong>{isPlaying ? "Playing" : "Drums + Bass"}</strong>
-        </div>
-        <div>
-          <span className="meter-label">Beat</span>
-          <strong>
-            {isPlaying
-              ? `Bar ${currentBar}/${selectedPhraseBars} beat ${currentBeat}/4`
-              : `${selectedPhraseBars} bar loop`}
-          </strong>
-        </div>
-        <div>
-          <span className="meter-label">Phrase</span>
-          <strong>{selectedPhrase.title}</strong>
-        </div>
-        <div>
-          <span className="meter-label">Rhythm</span>
-          <strong>{rhythmLabel}</strong>
-        </div>
-      </section>
-
-      <section className="library-toolbar" aria-label="Phrase filters">
+      {isLibraryOpen ? (
+        <section className="library-panel" aria-label="Phrase library">
+          <div className="library-heading">
+            <div>
+              <p className="section-kicker">Phrase library</p>
+              <h2>Choose what to practice</h2>
+            </div>
+            <span>{visiblePhrases.length}/{phrases.length} phrases</span>
+          </div>
+          <div className="library-toolbar" aria-label="Phrase filters">
         <label className="search-control">
           <span>Search</span>
           <input
@@ -622,111 +689,43 @@ function App() {
             ))}
           </select>
         </label>
-        <label className="select-control">
-          <span>View</span>
-          <select
-            value={viewMode}
-            onChange={(event) =>
-              updatePracticeSettings({ viewMode: event.target.value as ViewMode })
-            }
-          >
-            {VIEW_OPTIONS.map((viewOption) => (
-              <option key={viewOption.id} value={viewOption.id}>
-                {viewOption.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="result-count" aria-live="polite">
-          <span>Showing</span>
-          <strong>
-            {visiblePhrases.length}/{phrases.length}
-          </strong>
-        </div>
-      </section>
+          </div>
 
-      <section
-        className={`phrase-grid ${isCompactView ? "phrase-grid-compact" : ""}`}
-        aria-label="Practice phrases"
-      >
+          <div className="phrase-list" aria-label="Practice phrases">
         {visiblePhrases.length > 0 ? (
           visiblePhrases.map((phrase) => {
             const isFavorite = favoritePhraseIdSet.has(phrase.id);
             const isSelected = phrase.id === selectedPhrase.id;
-            const isPreviewing = phrase.id === previewingPhraseId;
             const difficultyClass = phrase.difficulty.toLowerCase();
-            const transposedEvents = transposeTabEvents(phrase.tabEvents, keyOffset);
 
             return (
-              <article
-                className={`phrase-card ${isCompactView ? "phrase-card-compact" : ""} ${
-                  isFavorite ? "phrase-card-favorite" : ""
-                } ${isSelected ? "phrase-card-selected" : ""}`}
+              <button
+                className={`phrase-list-item ${isFavorite ? "phrase-list-item-favorite" : ""} ${
+                  isSelected ? "phrase-list-item-selected" : ""
+                }`}
                 key={phrase.id}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => selectPhrase(phrase.id)}
               >
-                <div className="phrase-header">
-                  <div>
-                    <h2>{phrase.title}</h2>
-                    {!isCompactView ? <p>{phrase.memo}</p> : null}
-                  </div>
-                  <span className={`difficulty difficulty-${difficultyClass}`}>
-                    {phrase.difficulty}
-                  </span>
-                  <label className="favorite-control">
-                    <input
-                      type="checkbox"
-                      checked={isFavorite}
-                      onChange={() => toggleFavoritePhrase(phrase.id)}
-                    />
-                    <span>{isCompactView ? "Fav" : "Favorite"}</span>
-                  </label>
-                  <div className="phrase-action-row">
-                    <button
-                      className="practice-select-button"
-                      type="button"
-                      aria-pressed={isSelected}
-                      onClick={() =>
-                        updatePracticeSettings({ selectedPhraseId: phrase.id })
-                      }
-                    >
-                      {isSelected ? "Practicing" : "Practice"}
-                    </button>
-                    <button
-                      className="preview-button"
-                      type="button"
-                      aria-pressed={isPreviewing}
-                      onClick={() =>
-                        void handlePreview(
-                          phrase.id,
-                          transposedEvents,
-                          phrase.totalSteps,
-                        )
-                      }
-                    >
-                      {isPreviewing ? "Stop" : "Preview"}
-                    </button>
-                  </div>
+                <div>
+                  <strong>{phrase.title}</strong>
+                  <span>{phrase.memo}</span>
                 </div>
-                {!isCompactView ? (
-                  <div className="phrase-meta">
-                    <span>{keyLabel}</span>
-                    <span>{tuningLabel}</span>
-                    <span>{phrase.bars} bar{phrase.bars > 1 ? "s" : ""}</span>
-                  </div>
-                ) : null}
-                <TabNotation
-                  compact={isCompactView}
-                  events={transposedEvents}
-                  totalSteps={phrase.totalSteps}
-                  title={phrase.title}
-                />
-              </article>
+                <span className={`difficulty difficulty-${difficultyClass}`}>
+                  {phrase.difficulty}
+                </span>
+                <span className="phrase-list-bars">{phrase.bars} bar</span>
+                {isFavorite ? <span aria-label="Favorite">★</span> : null}
+              </button>
             );
           })
         ) : (
           <p className="empty-state">No phrases match the current filters.</p>
         )}
-      </section>
+          </div>
+        </section>
+      ) : null}
     </main>
   );
 }
