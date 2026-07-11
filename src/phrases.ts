@@ -8,11 +8,38 @@ export type Phrase = {
   difficulty: Difficulty;
   bars: number;
   memo: string;
+  recommendedBpm: number;
   totalSteps: number;
   tabEvents: TabEvent[];
 };
 
-export const phrases: Phrase[] = [
+type PhraseDefinition = Omit<Phrase, "recommendedBpm">;
+
+const RECOMMENDED_BPMS: Record<string, number> = {
+  "arena-rock-call": 96,
+  "root-fifth-pulse": 104,
+  "backbeat-stabs": 92,
+  "two-note-answer": 88,
+  "power-chord-walk": 108,
+  "two-bar-run": 112,
+  "hammer-box-hook": 104,
+  "pull-off-return": 96,
+  "blues-rock-snap": 116,
+  "open-road-double-stops": 94,
+  "heavy-pedal-riff": 120,
+  "slide-riff-turn": 106,
+  "sunset-lead-line": 82,
+  "stomp-rock-octaves": 110,
+  "turnaround-tag": 100,
+  "legato-rock-run": 118,
+  "gallop-engine": 132,
+  "riff-tag-turnaround": 124,
+  "hard-rock-answer": 114,
+  "hammer-pull-flash": 126,
+  "proto-metal-descent": 128,
+};
+
+const phraseDefinitions: PhraseDefinition[] = [
   {
     id: "arena-rock-call",
     title: "Arena Rock Call",
@@ -425,3 +452,8 @@ export const phrases: Phrase[] = [
     ],
   },
 ];
+
+export const phrases: Phrase[] = phraseDefinitions.map((phrase) => ({
+  ...phrase,
+  recommendedBpm: RECOMMENDED_BPMS[phrase.id] ?? 100,
+}));

@@ -43,6 +43,12 @@ npm run dev
 npm run build
 ```
 
+単体テスト:
+
+```sh
+npm test
+```
+
 UI確認:
 
 ```sh

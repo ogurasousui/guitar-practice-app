@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("plays the selected two-bar phrase and persists BPM", async ({ page }) => {
+test("runs a guided practice session and persists its controls", async ({ page }) => {
   await page.goto("./");
 
   await expect(
@@ -22,15 +22,34 @@ test("plays the selected two-bar phrase and persists BPM", async ({ page }) => {
   await page.getByPlaceholder("Phrase or memo").fill("Two Bar Run");
   await page.getByRole("button", { name: /Two Bar Run/ }).click();
   await expect(page.getByRole("heading", { name: "Two Bar Run" })).toBeVisible();
+  await expect(page.locator(".tab-notation-canvas")).toHaveAttribute(
+    "data-rendered-bars",
+    "2",
+  );
+
+  await page.getByRole("button", { name: "Use target 112" }).click();
+  await expect(page.locator(".bpm-control strong")).toHaveText("112");
 
   await page.getByRole("button", { name: "Play" }).click();
-  await expect(page.locator(".loop-status")).toContainText("Playing");
+  await expect(page.locator(".loop-status")).toContainText("Count in");
+  await expect(page.locator(".loop-status")).toContainText("Playing", {
+    timeout: 5_000,
+  });
   await expect(page.locator(".loop-status")).toContainText(/Bar 1\/2 · Beat \d\/4/);
+  await expect(page.locator(".tab-event-note-active")).toHaveCount(1, {
+    timeout: 1_500,
+  });
 
   await page.getByRole("button", { name: "Hear phrase" }).click();
   await expect(page.locator(".loop-status")).toContainText("Ready");
   await expect(page.getByRole("button", { name: "Stop preview" })).toBeVisible();
   await page.getByRole("button", { name: "Stop preview" }).click();
+
+  await page.getByText("Sound and tuning settings").click();
+  await page.getByLabel("Count-in before playback").uncheck();
+  await page.getByLabel("Increase tempo after each loop").check();
+  await page.getByLabel("Accent the start of each loop").uncheck();
+
   await page.getByRole("button", { name: "Play" }).click();
   await expect(page.locator(".loop-status")).toContainText("Playing");
 
@@ -53,6 +72,10 @@ test("plays the selected two-bar phrase and persists BPM", async ({ page }) => {
   await page.reload();
   await expect(page.locator(".bpm-control strong")).toHaveText("120");
   await expect(page.getByRole("heading", { name: "Two Bar Run" })).toBeVisible();
+  await page.getByText("Sound and tuning settings").click();
+  await expect(page.getByLabel("Count-in before playback")).not.toBeChecked();
+  await expect(page.getByLabel("Increase tempo after each loop")).toBeChecked();
+  await expect(page.getByLabel("Accent the start of each loop")).not.toBeChecked();
 });
 
 test("fits the mobile viewport without horizontal overflow", async ({ page }) => {

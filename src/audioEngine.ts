@@ -1,3 +1,11 @@
+import {
+  advancePlaybackStep,
+  getInitialPlaybackStep,
+  getRampedBpm,
+  normalizeLoopSteps,
+  STEPS_PER_BAR,
+} from "./practiceTiming";
+
 type StepListener = (step: number) => void;
 
 export type MusicalKey =
@@ -31,6 +39,14 @@ export type BackingTrackOptions = {
   rhythmPattern: RhythmPatternId;
   levels: AudioLevels;
   loopSteps: number;
+  countIn: boolean;
+  loopAccent: boolean;
+  tempoRamp: {
+    enabled: boolean;
+    targetBpm: number;
+    increment: number;
+  };
+  onBpmChange?: (bpm: number) => void;
 };
 
 declare global {
@@ -39,7 +55,6 @@ declare global {
   }
 }
 
-const STEPS_PER_BAR = 16;
 const SCHEDULE_AHEAD_SECONDS = 0.12;
 const LOOKAHEAD_MS = 25;
 
@@ -58,11 +73,6 @@ const KEY_ROOT_FREQUENCIES: Record<MusicalKey, number> = {
   "G#": 207.65,
 };
 
-const BASS_INTERVALS: Record<ScaleMode, number[]> = {
-  minor: [1, 6 / 5, 4 / 3, 3 / 2, 2],
-  major: [1, 5 / 4, 3 / 2, 5 / 3, 2],
-};
-
 export class BackingTrackEngine {
   private audioContext: AudioContext | null = null;
   private master: GainNode | null = null;
@@ -79,6 +89,10 @@ export class BackingTrackEngine {
   private halfStepDown: boolean;
   private rhythmPattern: RhythmPatternId;
   private levels: AudioLevels;
+  private readonly countIn: boolean;
+  private readonly loopAccent: boolean;
+  private readonly tempoRamp: BackingTrackOptions["tempoRamp"];
+  private readonly onBpmChange: ((bpm: number) => void) | undefined;
   private readonly onStep: StepListener;
 
   constructor(
@@ -94,6 +108,10 @@ export class BackingTrackEngine {
     this.rhythmPattern = options.rhythmPattern;
     this.levels = options.levels;
     this.loopSteps = normalizeLoopSteps(options.loopSteps);
+    this.countIn = options.countIn;
+    this.loopAccent = options.loopAccent;
+    this.tempoRamp = options.tempoRamp;
+    this.onBpmChange = options.onBpmChange;
   }
 
   async start() {
@@ -121,9 +139,9 @@ export class BackingTrackEngine {
       await this.audioContext.resume();
     }
 
-    this.step = 0;
+    this.step = getInitialPlaybackStep(this.countIn);
     this.nextStepTime = this.audioContext.currentTime + 0.05;
-    this.onStep(0);
+    this.onStep(this.step);
     this.scheduler();
     this.timerId = window.setInterval(() => this.scheduler(), LOOKAHEAD_MS);
   }
@@ -176,7 +194,9 @@ export class BackingTrackEngine {
 
   setLoopSteps(loopSteps: number) {
     this.loopSteps = normalizeLoopSteps(loopSteps);
-    this.step %= this.loopSteps;
+    if (this.step >= 0) {
+      this.step %= this.loopSteps;
+    }
   }
 
   private applyLevels() {
@@ -202,13 +222,38 @@ export class BackingTrackEngine {
       this.scheduleStep(this.step, this.nextStepTime);
       this.queueStepUpdate(this.step, this.nextStepTime);
       this.nextStepTime += this.getStepDuration();
-      this.step = (this.step + 1) % this.loopSteps;
+      const advance = advancePlaybackStep(this.step, this.loopSteps);
+      this.step = advance.step;
+
+      if (advance.completedLoop && this.tempoRamp.enabled) {
+        const nextBpm = getRampedBpm(
+          this.bpm,
+          this.tempoRamp.targetBpm,
+          this.tempoRamp.increment,
+        );
+
+        if (nextBpm !== this.bpm) {
+          this.bpm = nextBpm;
+          this.onBpmChange?.(nextBpm);
+        }
+      }
     }
   }
 
   private scheduleStep(step: number, time: number) {
+    if (step < 0) {
+      if ((step + STEPS_PER_BAR) % 4 === 0) {
+        this.scheduleCountInClick(time, step === -STEPS_PER_BAR);
+      }
+      return;
+    }
+
     const drumPattern = this.getDrumPattern();
     const patternStep = step % STEPS_PER_BAR;
+
+    if (this.loopAccent && step === 0) {
+      this.scheduleCrash(time);
+    }
 
     if (drumPattern.hats.includes(patternStep)) {
       this.scheduleHiHat(time, patternStep % 4 === 0 ? 0.2 : 0.13);
@@ -224,7 +269,7 @@ export class BackingTrackEngine {
 
     const bassIndex = drumPattern.bass.indexOf(patternStep);
     if (bassIndex >= 0) {
-      this.scheduleBass(patternStep, time, bassIndex);
+      this.scheduleBass(step, time, bassIndex);
     }
   }
 
@@ -234,7 +279,12 @@ export class BackingTrackEngine {
     }
 
     const delay = Math.max(0, (time - this.audioContext.currentTime) * 1000);
-    const timeoutId = window.setTimeout(() => this.onStep(step), delay);
+    const timeoutId = window.setTimeout(() => {
+      this.onStep(step);
+      this.stepTimeoutIds = this.stepTimeoutIds.filter(
+        (currentTimeoutId) => currentTimeoutId !== timeoutId,
+      );
+    }, delay);
     this.stepTimeoutIds.push(timeoutId);
   }
 
@@ -329,6 +379,43 @@ export class BackingTrackEngine {
     noise.stop(time + 0.05);
   }
 
+  private scheduleCountInClick(time: number, accented: boolean) {
+    if (!this.audioContext || !this.drums) {
+      return;
+    }
+
+    const oscillator = this.audioContext.createOscillator();
+    const gain = this.audioContext.createGain();
+
+    oscillator.type = "square";
+    oscillator.frequency.setValueAtTime(accented ? 1320 : 880, time);
+    gain.gain.setValueAtTime(accented ? 0.3 : 0.2, time);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.055);
+
+    oscillator.connect(gain).connect(this.drums);
+    oscillator.start(time);
+    oscillator.stop(time + 0.06);
+  }
+
+  private scheduleCrash(time: number) {
+    if (!this.audioContext || !this.drums) {
+      return;
+    }
+
+    const noise = this.createNoiseSource(0.42);
+    const filter = this.audioContext.createBiquadFilter();
+    const gain = this.audioContext.createGain();
+
+    filter.type = "highpass";
+    filter.frequency.setValueAtTime(3400, time);
+    gain.gain.setValueAtTime(0.16, time);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.38);
+
+    noise.connect(filter).connect(gain).connect(this.drums);
+    noise.start(time);
+    noise.stop(time + 0.4);
+  }
+
   private scheduleBass(step: number, time: number, bassIndex: number) {
     if (!this.audioContext || !this.bass) {
       return;
@@ -336,8 +423,12 @@ export class BackingTrackEngine {
 
     const root =
       KEY_ROOT_FREQUENCIES[this.key] * (this.halfStepDown ? 2 ** (-1 / 12) : 1);
-    const scaleIntervals = BASS_INTERVALS[this.scaleMode];
-    const interval = scaleIntervals[bassIndex % scaleIntervals.length];
+    const bar = Math.floor(step / STEPS_PER_BAR);
+    const barRoot = bar % 2 === 0 ? 1 : 4 / 3;
+    const movement = [1, 3 / 2, 2, 3 / 2];
+    const modeColor =
+      this.scaleMode === "minor" && bassIndex % 4 === 2 ? 6 / 5 : 1;
+    const interval = barRoot * movement[bassIndex % movement.length] * modeColor;
     const note = root * interval;
     const oscillator = this.audioContext.createOscillator();
     const filter = this.audioContext.createBiquadFilter();
@@ -359,12 +450,12 @@ export class BackingTrackEngine {
     oscillator.stop(time + duration + 0.02);
   }
 
-  private createNoiseSource() {
+  private createNoiseSource(duration = 0.18) {
     if (!this.audioContext) {
       throw new Error("Audio context is not ready.");
     }
 
-    const bufferSize = this.audioContext.sampleRate * 0.18;
+    const bufferSize = this.audioContext.sampleRate * duration;
     const buffer = this.audioContext.createBuffer(
       1,
       bufferSize,
@@ -380,15 +471,4 @@ export class BackingTrackEngine {
     source.buffer = buffer;
     return source;
   }
-}
-
-function normalizeLoopSteps(loopSteps: number) {
-  if (!Number.isFinite(loopSteps)) {
-    return STEPS_PER_BAR;
-  }
-
-  return Math.max(
-    STEPS_PER_BAR,
-    Math.round(loopSteps / STEPS_PER_BAR) * STEPS_PER_BAR,
-  );
 }
